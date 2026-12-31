@@ -24,14 +24,22 @@ class Blockchain {
     }
 
     /**
+     * Adds a transaction to be included in the next block
+     */
+    addTransaction(transaction) {
+        this.pendingTransactions.push(transaction);
+        return transaction;
+    }
+
+    /**
      * Creates a new block containing any outstanding transactions
      */
-    newBlock(previousHash, nonce = null) {
+    newBlock(nonce = null) {
         let block = {
             index: this.chain.length,
             timestamp: new Date().toISOString(),
             transactions: this.pendingTransactions,
-            previousHash,
+            previousHash: this.chain.length ? this.lastBlock().hash : null,
             nonce
         };
 
@@ -44,13 +52,21 @@ class Blockchain {
 
         // Reset pending transactions
         this.pendingTransactions = [];
+
+        return block;
     }
 
     /**
-     * Generates a SHA-256 hash of the block
+     * Generates a SHA-256 hash of the block, excluding its own "hash" field
      */
     static hash(block) {
-        const blockString = JSON.stringify(block, Object.keys(block).sort());
+        const {hash, ...contents} = block;
+        // Sort keys at every level, so equal blocks always hash the same
+        const blockString = JSON.stringify(contents, (_, value) =>
+            value && typeof value === "object" && !Array.isArray(value)
+                ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+                : value
+        );
         return crypto.createHash("sha256").update(blockString).digest("hex");
     }
 
@@ -81,17 +97,19 @@ class Blockchain {
     /**
      * Proof of Work mining algorithm
      *
-     * We hash the block with random string until the hash begins with
-     * a "difficulty" number of 0s.
+     * We create a new block and hash it with random string until the hash
+     * begins with a "difficulty" number of 0s. Existing blocks are never mined,
+     * since changing their hash would break the link from the next block.
      */
-    mine(blockToMine = null, difficulty = 4) {
-        const block = blockToMine || this.lastBlock();
+    mine(difficulty = 4) {
+        const block = this.newBlock();
 
         while (true) {
             block.nonce = Blockchain.nonce();
-            if (Blockchain.powIsAcceptable(Blockchain.hash(block), difficulty)) {
+            block.hash = Blockchain.hash(block);
+            if (Blockchain.powIsAcceptable(block.hash, difficulty)) {
                 console.log("We mined a block!")
-                console.log(` - Block hash: ${Blockchain.hash(block)}`);
+                console.log(` - Block hash: ${block.hash}`);
                 console.log(` - nonce:      ${block.nonce}`);
                 return block;
             }

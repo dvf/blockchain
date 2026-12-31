@@ -1,7 +1,11 @@
 import hashlib
 import json
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
+import requests
+
+import blockchain as node
 from blockchain import Blockchain
 
 
@@ -102,3 +106,217 @@ class TestHashingAndProofs(BlockchainTestCase):
 
         assert len(new_hash) == 64
         assert new_hash == self.blockchain.hash(new_block)
+
+
+def mine_blocks(blockchain, count):
+    for _ in range(count):
+        blockchain.new_block(blockchain.proof_of_work(blockchain.last_block), None)
+
+
+class TestValidChain(BlockchainTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.create_transaction()
+        mine_blocks(self.blockchain, 2)
+
+    def test_valid_chain(self):
+        assert self.blockchain.valid_chain(self.blockchain.chain)
+
+    def test_tampered_transaction(self):
+        self.blockchain.chain[1]['transactions'][0]['amount'] = 100
+
+        assert not self.blockchain.valid_chain(self.blockchain.chain)
+
+    def test_bad_proof(self):
+        # Only the last block, so that every previous_hash still matches
+        last_block = self.blockchain.last_block
+        previous_block = self.blockchain.chain[-2]
+        while self.blockchain.valid_proof(
+                previous_block['proof'], last_block['proof'], last_block['previous_hash']):
+            last_block['proof'] += 1
+
+        assert not self.blockchain.valid_chain(self.blockchain.chain)
+
+    def test_malformed_chains(self):
+        genesis, second, third = self.blockchain.chain
+        without_index = {k: v for k, v in third.items() if k != 'index'}
+
+        for chain in (None, {}, [], 'abc', [None], [{}], [genesis, 1], [genesis, {}],
+                      [genesis, second, without_index],
+                      [genesis, second, {**third, 'index': 'x'}],
+                      [genesis, second, {**third, 'proof': str(third['proof'])}]):
+            with self.subTest(chain=chain):
+                assert not self.blockchain.valid_chain(chain)
+
+
+class TestResolveConflicts(BlockchainTestCase):
+
+    def setUp(self):
+        super().setUp()
+        mine_blocks(self.blockchain, 1)
+        self.original_chain = self.blockchain.chain
+
+        peer = Blockchain()
+        mine_blocks(peer, 2)
+        self.longer_chain = peer.chain
+
+    def resolve(self, *peers):
+        """Resolve against peers that each return a JSON payload, or raise an exception"""
+        responses = [
+            peer if isinstance(peer, Exception)
+            else Mock(status_code=200, json=Mock(return_value=peer))
+            for peer in peers
+        ]
+        self.blockchain.nodes = {f'peer{i}:5000' for i in range(len(peers))}
+
+        # Responses are handed out in call order, whatever order the set of nodes has
+        with patch('blockchain.requests.get', side_effect=responses) as get:
+            replaced = self.blockchain.resolve_conflicts()
+
+        assert get.call_count == len(peers)
+        assert all(call.kwargs['timeout'] for call in get.call_args_list)
+        return replaced
+
+    def test_longer_valid_chain_is_adopted(self):
+        assert self.resolve({'chain': self.longer_chain, 'length': 3})
+        assert self.blockchain.chain == self.longer_chain
+
+    def test_shorter_chain_is_ignored(self):
+        # The peer lies about its length
+        assert not self.resolve({'chain': self.longer_chain[:1], 'length': 99})
+        assert self.blockchain.chain is self.original_chain
+
+    def test_invalid_chain_is_ignored(self):
+        self.longer_chain[1]['timestamp'] = 0
+
+        assert not self.resolve({'chain': self.longer_chain, 'length': 3})
+        assert self.blockchain.chain is self.original_chain
+
+    def test_bad_peers_are_skipped(self):
+        good_peer = {'chain': self.longer_chain, 'length': 3}
+
+        for bad_peer in (requests.ConnectionError(), requests.Timeout(),
+                         None, [], 'abc', {}, {'length': 99},
+                         {'chain': None, 'length': 99}, {'chain': 5, 'length': 99},
+                         {'chain': 'abcdef', 'length': 99}, {'chain': [{}] * 5, 'length': 5},
+                         {'chain': [None] * 5, 'length': 5}):
+            with self.subTest(bad_peer=bad_peer):
+                self.blockchain.chain = self.original_chain
+
+                assert not self.resolve(bad_peer)
+                assert self.blockchain.chain is self.original_chain
+
+                assert self.resolve(bad_peer, good_peer)
+                assert self.blockchain.chain == self.longer_chain
+
+    def test_unparseable_bodies_are_skipped(self):
+        for body in (b'<html>', b'[' * 200000):
+            with self.subTest(body=body[:10]):
+                response = requests.Response()
+                response.status_code = 200
+                response._content = body
+                self.blockchain.nodes = {'peer:5000'}
+
+                with patch('blockchain.requests.get', return_value=response):
+                    assert not self.blockchain.resolve_conflicts()
+
+    def test_error_status_is_ignored(self):
+        self.blockchain.nodes = {'peer:5000'}
+        response = Mock(status_code=500, json=Mock(return_value={'chain': self.longer_chain}))
+
+        with patch('blockchain.requests.get', return_value=response):
+            assert not self.blockchain.resolve_conflicts()
+
+
+class TestRoutes(BlockchainTestCase):
+
+    def setUp(self):
+        super().setUp()
+        # The routes use the module-level blockchain, so give each test its own
+        patcher = patch.object(node, 'blockchain', self.blockchain)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = node.app.test_client()
+
+    def test_mine(self):
+        self.create_transaction()
+
+        response = self.client.get('/mine')
+
+        assert response.status_code == 200
+        assert response.json['message'] == 'New Block Forged'
+        assert response.json['index'] == 2
+        assert response.json['transactions'] == [
+            {'sender': 'a', 'recipient': 'b', 'amount': 1},
+            {'sender': '0', 'recipient': node.node_identifier, 'amount': 1},
+        ]
+        assert self.blockchain.valid_chain(self.blockchain.chain)
+
+    def test_new_transaction(self):
+        transaction = {'sender': 'a', 'recipient': 'b', 'amount': 1}
+
+        response = self.client.post('/transactions/new', json=transaction)
+
+        assert response.status_code == 201
+        assert response.json == {'message': 'Transaction will be added to Block 2'}
+        assert self.blockchain.current_transactions == [transaction]
+
+    def test_new_transaction_rejects_bad_bodies(self):
+        for body in ('null', '5', '"abc"', '["sender", "recipient", "amount"]', '{"sender": "a"}'):
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/transactions/new', data=body, content_type='application/json')
+
+                assert response.status_code == 400
+                assert response.text == 'Missing values'
+                assert self.blockchain.current_transactions == []
+
+    def test_chain(self):
+        response = self.client.get('/chain')
+
+        assert response.status_code == 200
+        assert response.json == {'chain': self.blockchain.chain, 'length': 1}
+
+    def test_register_nodes(self):
+        self.blockchain.register_node('http://192.168.0.1:5000')
+
+        response = self.client.post('/nodes/register', json={'nodes': ['http://192.168.0.2:5000']})
+
+        assert response.status_code == 201
+        assert response.json['message'] == 'New nodes have been added'
+        self.assertCountEqual(
+            response.json['total_nodes'], ['192.168.0.1:5000', '192.168.0.2:5000'])
+
+    def test_register_nodes_rejects_bad_bodies(self):
+        for body in ('null', '[]', '5', '{}', '{"nodes": null}', '{"nodes": "abc"}',
+                     '{"nodes": {"a": 1}}', '{"nodes": ["http://a:5000", 1]}',
+                     '{"nodes": ["http://a:5000", ""]}', '{"nodes": ["http://a:5000", "http://["]}'):
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/nodes/register', data=body, content_type='application/json')
+
+                assert response.status_code == 400
+                assert response.text == 'Error: Please supply a valid list of nodes'
+                assert self.blockchain.nodes == set()
+
+    def test_resolve_keeps_our_chain(self):
+        response = self.client.get('/nodes/resolve')
+
+        assert response.status_code == 200
+        assert response.json == {
+            'message': 'Our chain is authoritative',
+            'chain': self.blockchain.chain,
+        }
+
+    def test_resolve_replaces_our_chain(self):
+        peer = Blockchain()
+        mine_blocks(peer, 1)
+        self.blockchain.register_node('http://peer:5000')
+        peer_response = Mock(status_code=200, json=Mock(return_value={'chain': peer.chain}))
+
+        with patch('blockchain.requests.get', return_value=peer_response):
+            response = self.client.get('/nodes/resolve')
+
+        assert response.status_code == 200
+        assert response.json == {'message': 'Our chain was replaced', 'new_chain': peer.chain}

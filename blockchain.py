@@ -33,7 +33,6 @@ class Blockchain:
         else:
             raise ValueError('Invalid URL')
 
-
     def valid_chain(self, chain):
         """
         Determine if a given blockchain is valid
@@ -42,14 +41,22 @@ class Blockchain:
         :return: True if valid, False if not
         """
 
+        # Chains come from untrusted peers, so check their shape before using them
+        if not isinstance(chain, list) or not chain:
+            return False
+
+        fields = {'index', 'timestamp', 'transactions', 'proof', 'previous_hash'}
+        for index, block in enumerate(chain, start=1):
+            if not isinstance(block, dict) or not fields <= block.keys():
+                return False
+            if block['index'] != index or not isinstance(block['proof'], int):
+                return False
+
         last_block = chain[0]
         current_index = 1
 
         while current_index < len(chain):
             block = chain[current_index]
-            print(f'{last_block}')
-            print(f'{block}')
-            print("\n-----------\n")
             # Check that the hash of the block is correct
             last_block_hash = self.hash(last_block)
             if block['previous_hash'] != last_block_hash:
@@ -80,16 +87,21 @@ class Blockchain:
 
         # Grab and verify the chains from all the nodes in our network
         for node in neighbours:
-            response = requests.get(f'http://{node}/chain')
+            try:
+                response = requests.get(f'http://{node}/chain', timeout=5)
 
-            if response.status_code == 200:
-                length = response.json()['length']
-                chain = response.json()['chain']
+                if response.status_code == 200:
+                    chain = response.json()['chain']
+                    # Measure the chain ourselves, a peer can claim any 'length'
+                    length = len(chain)
 
-                # Check if the length is longer and the chain is valid
-                if length > max_length and self.valid_chain(chain):
-                    max_length = length
-                    new_chain = chain
+                    # Check if the length is longer and the chain is valid
+                    if length > max_length and self.valid_chain(chain):
+                        max_length = length
+                        new_chain = chain
+            # RecursionError: absurdly nested JSON
+            except (requests.RequestException, ValueError, KeyError, TypeError, RecursionError):
+                continue  # Skip dead or misbehaving peers
 
         # Replace our chain if we discovered a new, valid chain longer than ours
         if new_chain:
@@ -160,7 +172,7 @@ class Blockchain:
 
          - Find a number p' such that hash(pp') contains leading 4 zeroes
          - Where p is the previous proof, and p' is the new proof
-         
+
         :param last_block: <dict> last Block
         :return: <int>
         """
@@ -235,7 +247,7 @@ def new_transaction():
 
     # Check that the required fields are in the POST'ed data
     required = ['sender', 'recipient', 'amount']
-    if not all(k in values for k in required):
+    if not isinstance(values, dict) or not all(k in values for k in required):
         return 'Missing values', 400
 
     # Create a new Transaction
@@ -258,12 +270,19 @@ def full_chain():
 def register_nodes():
     values = request.get_json()
 
-    nodes = values.get('nodes')
-    if nodes is None:
+    nodes = values.get('nodes') if isinstance(values, dict) else None
+    if not isinstance(nodes, list) or not all(isinstance(node, str) for node in nodes):
         return "Error: Please supply a valid list of nodes", 400
 
-    for node in nodes:
-        blockchain.register_node(node)
+    # Register on a throwaway Blockchain first, so one bad address registers nothing
+    scratch = Blockchain()
+    try:
+        for node in nodes:
+            scratch.register_node(node)
+    except ValueError:
+        return "Error: Please supply a valid list of nodes", 400
+
+    blockchain.nodes.update(scratch.nodes)
 
     response = {
         'message': 'New nodes have been added',

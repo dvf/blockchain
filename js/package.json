@@ -4,14 +4,15 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "nodemon blockchain.js",
-    "server": "micro-dev"
+    "server": "nodemon --exec micro",
+    "test": "node --test"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "micro": "^9.3.4",
-    "micro-dev": "^3.0.0",
-    "nodemon": "^1.19.0"
+    "micro": "^10.0.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.15"
   }
 }

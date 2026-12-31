@@ -1,15 +1,14 @@
-FROM python:3.6-alpine
+FROM ghcr.io/astral-sh/uv:python3.14-alpine
 
 WORKDIR /app
 
 # Install dependencies.
-ADD requirements.txt /app
-RUN cd /app && \
-    pip install -r requirements.txt
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev
 
 # Add actual source code.
-ADD blockchain.py /app
+COPY blockchain.py ./
 
 EXPOSE 5000
 
-CMD ["python", "blockchain.py", "--port", "5000"]
+CMD ["uv", "run", "--no-sync", "blockchain.py", "--port", "5000"]
