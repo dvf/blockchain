@@ -1,23 +1,38 @@
 import hashlib
 import json
 from time import time
+from typing import Any, TypedDict
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import requests
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
+
+
+class Transaction(TypedDict):
+    sender: str
+    recipient: str
+    amount: float
+
+
+class Block(TypedDict):
+    index: int
+    timestamp: float
+    transactions: list[Transaction]
+    proof: int
+    previous_hash: str
 
 
 class Blockchain:
-    def __init__(self):
-        self.current_transactions = []
-        self.chain = []
-        self.nodes = set()
+    def __init__(self) -> None:
+        self.current_transactions: list[Transaction] = []
+        self.chain: list[Block] = []
+        self.nodes: set[str] = set()
 
         # Create the genesis block
         self.new_block(previous_hash='1', proof=100)
 
-    def register_node(self, address):
+    def register_node(self, address: str) -> None:
         """
         Add a new node to the list of nodes
 
@@ -33,7 +48,7 @@ class Blockchain:
         else:
             raise ValueError('Invalid URL')
 
-    def valid_chain(self, chain):
+    def valid_chain(self, chain: Any) -> bool:
         """
         Determine if a given blockchain is valid
 
@@ -71,7 +86,7 @@ class Blockchain:
 
         return True
 
-    def resolve_conflicts(self):
+    def resolve_conflicts(self) -> bool:
         """
         This is our consensus algorithm, it resolves conflicts
         by replacing our chain with the longest one in the network.
@@ -110,7 +125,7 @@ class Blockchain:
 
         return False
 
-    def new_block(self, proof, previous_hash):
+    def new_block(self, proof: int, previous_hash: str | None) -> Block:
         """
         Create a new Block in the Blockchain
 
@@ -119,7 +134,7 @@ class Blockchain:
         :return: New Block
         """
 
-        block = {
+        block: Block = {
             'index': len(self.chain) + 1,
             'timestamp': time(),
             'transactions': self.current_transactions,
@@ -133,7 +148,7 @@ class Blockchain:
         self.chain.append(block)
         return block
 
-    def new_transaction(self, sender, recipient, amount):
+    def new_transaction(self, sender: str, recipient: str, amount: float) -> int:
         """
         Creates a new transaction to go into the next mined Block
 
@@ -151,11 +166,11 @@ class Blockchain:
         return self.last_block['index'] + 1
 
     @property
-    def last_block(self):
+    def last_block(self) -> Block:
         return self.chain[-1]
 
     @staticmethod
-    def hash(block):
+    def hash(block: Block) -> str:
         """
         Creates a SHA-256 hash of a Block
 
@@ -166,7 +181,7 @@ class Blockchain:
         block_string = json.dumps(block, sort_keys=True).encode()
         return hashlib.sha256(block_string).hexdigest()
 
-    def proof_of_work(self, last_block):
+    def proof_of_work(self, last_block: Block) -> int:
         """
         Simple Proof of Work Algorithm:
 
@@ -187,7 +202,7 @@ class Blockchain:
         return proof
 
     @staticmethod
-    def valid_proof(last_proof, proof, last_hash):
+    def valid_proof(last_proof: int, proof: int, last_hash: str) -> bool:
         """
         Validates the Proof
 
@@ -214,7 +229,7 @@ blockchain = Blockchain()
 
 
 @app.route('/mine', methods=['GET'])
-def mine():
+def mine() -> tuple[Response, int]:
     # We run the proof of work algorithm to get the next proof...
     last_block = blockchain.last_block
     proof = blockchain.proof_of_work(last_block)
@@ -242,7 +257,7 @@ def mine():
 
 
 @app.route('/transactions/new', methods=['POST'])
-def new_transaction():
+def new_transaction() -> tuple[Response | str, int]:
     values = request.get_json()
 
     # Check that the required fields are in the POST'ed data
@@ -258,7 +273,7 @@ def new_transaction():
 
 
 @app.route('/chain', methods=['GET'])
-def full_chain():
+def full_chain() -> tuple[Response, int]:
     response = {
         'chain': blockchain.chain,
         'length': len(blockchain.chain),
@@ -267,7 +282,7 @@ def full_chain():
 
 
 @app.route('/nodes/register', methods=['POST'])
-def register_nodes():
+def register_nodes() -> tuple[Response | str, int]:
     values = request.get_json()
 
     nodes = values.get('nodes') if isinstance(values, dict) else None
@@ -292,7 +307,7 @@ def register_nodes():
 
 
 @app.route('/nodes/resolve', methods=['GET'])
-def consensus():
+def consensus() -> tuple[Response, int]:
     replaced = blockchain.resolve_conflicts()
 
     if replaced:

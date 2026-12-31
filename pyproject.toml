@@ -11,3 +11,12 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+]
+
+[tool.mypy]
+strict = true
+files = ["blockchain.py", "tests"]

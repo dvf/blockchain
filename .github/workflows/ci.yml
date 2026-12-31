@@ -20,6 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }} # exported as UV_PYTHON
       - run: uv sync --locked
+      - run: uv run mypy
       - run: uv run python -m unittest
 
   js:
