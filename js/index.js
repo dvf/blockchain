@@ -1,5 +1,5 @@
 const Blockchain = require("./blockchain");
-const {send} = require("micro");
+const {json, send} = require("micro");
 
 const blockchain = new Blockchain();
 
@@ -17,6 +17,10 @@ module.exports = async (request, response) => {
             output = blockchain.newBlock();
             break;
 
+        case "/mine":
+            output = blockchain.mine();
+            break;
+
         case "/last_block":
             output = blockchain.lastBlock();
             break;
@@ -25,9 +29,21 @@ module.exports = async (request, response) => {
             output = blockchain.getPeers();
             break;
 
-        case "/submit_transaction":
-            output = blockchain.addTransaction(transaction);
+        case "/submit_transaction": {
+            if (request.method !== "POST") {
+                response.setHeader("Allow", "POST");
+                return send(response, 405, "Method not allowed");
+            }
+
+            // micro responds with a 400 if the body isn't valid JSON
+            const {sender, recipient, amount} = (await json(request)) || {};
+            if ([sender, recipient, amount].some(value => value == null)) {
+                return send(response, 400, "sender, recipient and amount are required");
+            }
+
+            output = blockchain.addTransaction({sender, recipient, amount});
             break;
+        }
 
         default:
             output = blockchain.lastBlock();
