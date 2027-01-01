@@ -259,6 +259,8 @@ def mine() -> tuple[Response, int]:
 @app.route('/transactions/new', methods=['POST'])
 def new_transaction() -> tuple[Response | str, int]:
     values = request.get_json()
+    if values is None:
+        return 'Content Type must be application/json', 400
 
     # Check that the required fields are in the POST'ed data
     required = ['sender', 'recipient', 'amount']
@@ -284,6 +286,8 @@ def full_chain() -> tuple[Response, int]:
 @app.route('/nodes/register', methods=['POST'])
 def register_nodes() -> tuple[Response | str, int]:
     values = request.get_json()
+    if values is None:
+        return 'Content Type must be application/json', 400
 
     nodes = values.get('nodes') if isinstance(values, dict) else None
     if not isinstance(nodes, list) or not all(isinstance(node, str) for node in nodes):
